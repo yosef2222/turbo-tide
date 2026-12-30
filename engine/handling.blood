@@ -1,0 +1,110 @@
+namespace tide
+
+// Road coordinates: speed and lateral velocity in m/s, chassis heading
+// relative to the road in radians, yaw rate in radians/s. Positive is right.
+priv fn boost_limit() -> f64 { 70.0 }
+
+// The front wheel has less lock at speed. Drifting and a little braking
+// help tuck the nose into a turn. Shared with the CPU's steering estimate.
+priv fn steering_lock(speed: f64, drift: f64, load: f64) -> f64 {
+    let reach = 18.5 - speed * 0.035 + drift * 5.4 + load * 1.6
+    reach / std.num.max(29.0, speed)
+}
+
+priv fn corner_pull(speed: f64) -> f64 {
+    // Soften the highest speed corner loads to keep boosts steerable.
+    std.num.min(13.6, speed * speed * 0.00385)
+}
+
+// Build a tow behind a moving bike. Keep it briefly on pulling out to pass.
+priv fn slipstreams(mut race: Race, dt: f64) {
+    for i in 0..grid_size() {
+        let k = race.bikes[i]
+        if k.finish > 0.0 { continue }
+        let target = 0.0f64
+        if k.speed > 22.0 && k.lane.abs() <= road_edge() {
+            for j in 0..grid_size() {
+                if i == j || race.bikes[j].speed < 24.0 || race.bikes[j].finish > 0.0 { continue }
+                let gap = track_gap(k.distance, race.bikes[j].distance)
+                if gap < 3.0 || gap > 32.0 { continue }
+                let side = (k.lane - race.bikes[j].lane).abs()
+                let wake = (1.0 - side / 2.8) * (1.0 - (gap - 3.0) / 35.0)
+                target = std.num.max(target, wake)
+            }
+        }
+        let rate = if target > k.draft { 4.5f64 } else { 1.65 }
+        race.bikes[i].draft += (target - k.draft) * rate * dt
+    }
+}
+
+priv fn handling(mut k: Bike, bend: f64, dt: f64) {
+    let dirt = k.lane.abs() > road_edge()
+    let throttle = k.gas * (1.0 - k.brake)
+    let v = k.speed
+    // Strong low-end torque, quadratic drag and gradual coast-down after a
+    // turbo. Braking cuts drive even when a boost is still running.
+    let drag = 3.3 + v * v * 0.0044 * (1.0 - k.draft * 0.52)
+    let power = if k.boost > 0.0 { 53.0 * (1.0 - k.brake) } else { throttle * (26.5 - 0.14 * v) }
+    let top = if dirt { 28.0 } else if k.boost > 0.0 { boost_limit() } else { 54.0 + k.draft * 5.0 }
+    let scrub = k.steer * k.steer * v * 0.052 + k.drift * 1.7
+    let accel = power - drag - scrub - 43.0 * k.brake
+    if v > top {
+        accel = std.num.min(accel, if dirt { -38.0 } else { -16.0 })
+    }
+    k.speed = std.num.clamp(v + accel * dt, 0.0, boost_limit())
+    // Longitudinal weight transfer changes the front and rear grip budgets.
+    let balance = std.num.clamp(-accel / 44.0, -0.55, 1.0)
+    k.load += (balance - k.load) * 9.0 * dt
+    let surface = if k.slip > 0.0 { 0.24f64 } else if dirt { 0.65 } else { 1.0 }
+    let front = surface * (1.0 + 0.18 * k.load - 0.25 * k.brake * k.brake)
+    let rear = surface * (1.0 - 0.22 * k.load - 0.38 * k.drift)
+    let lock = steering_lock(k.speed, k.drift, k.load)
+    // Roll responds to the bars and grip. Carry some of the previous
+    // bank through a change of direction, with faster pickup under braking.
+    let target_bank = k.steer * std.num.min(0.61, k.speed * 0.018) * surface
+    let rise = if k.lean * target_bank < 0.0 { 14.0f64 } else { 9.0 }
+    k.lean += (target_bank - k.lean) * dt * (rise + 3.0 * k.brake)
+    let weight = std.num.min(1.0, k.speed / 34.0) * 0.16
+    let bar = k.steer * (1.0 - weight) + k.lean * weight / 0.61
+    let aim = bar * lock * std.num.min(1.0, k.speed / 7.0)
+
+    // Approximate slip velocity at the two axles. The front follows the
+    // steering input first. The rear tracks the body, with less grip in a
+    // drift. Saturating each force lets the bike slide under heavy load.
+    let slip = k.angle * k.speed - k.lateral
+    let front_slip = slip + (aim - k.angle) * k.speed * 0.65 - k.yaw * 1.1
+    let rear_slip = slip + k.yaw * 1.1
+    let front_force = std.num.clamp(front_slip * 4.6, -94.0, 94.0) * front
+    let rear_force = std.num.clamp(rear_slip * 4.6, -88.0, 88.0) * rear
+    let counter = k.steer * k.angle < 0.0
+    // A damped steering assist returns the bike to the road heading when
+    // released. Countersteering catches slides faster than simply letting go.
+    let spring = if counter { 322.0f64 } else { 218.0 }
+    let damping = 24.0 - k.drift * 6.0
+    let moment = (front_force - rear_force) * 0.28
+    k.yaw = std.num.clamp(k.yaw + (moment + (aim - k.angle) * spring - damping * k.yaw) * dt, -3.4, 3.4)
+    k.angle = std.num.clamp(k.angle + k.yaw * dt, -0.85, 0.85)
+    let outward = bend * corner_pull(k.speed) * 9.2
+    let force = front_force + rear_force - outward
+    k.lateral = std.num.clamp(k.lateral + force * dt, -29.0, 29.0)
+    k.lane += k.lateral * dt
+
+    if k.lane.abs() >= rail() + 0.05 {
+        let sign = if k.lane < 0.0 { -1.0f64 } else { 1.0 }
+        k.lane = sign * rail()
+        let impact = std.num.clamp(sign * k.lateral / 13.0, 0.0, 1.0)
+        k.lateral = -sign * (1.2 + impact * 7.5)
+        if k.hit <= 0.0 {
+            k.speed *= 0.97 - impact * 0.27
+            k.yaw -= sign * impact * 2.1
+            k.hit = 0.32
+            if impact > 0.34 {
+                k.boost = 0.0
+                k.charge = 0.0
+            }
+        }
+    }
+    // Only the forward part of the velocity advances lap progress.
+    let side = k.lateral / std.num.max(k.speed, 18.0)
+    k.distance += k.speed * dt * (1.0 - std.num.min(0.18, 0.5 * side * side))
+}

@@ -1,0 +1,65 @@
+namespace tide
+
+// Bike and rider footprints: two short parallel segments with circular ends.
+// Resolve along the contact normal, using the shortest gap across the lap.
+priv fn bump(mut a: Bike, mut b: Bike, other: u64, clock: f64) {
+    if a.finish > 0.0 || b.finish > 0.0 { return }
+    let along = track_gap(a.distance, b.distance)
+    if along.abs() >= 2.42 { return }
+    let across = b.lane - a.lane
+    let nose = std.num.clamp(along, -1.3, 1.3)
+    let dx = across - nose * (a.angle + b.angle) * 0.5
+    let dz = along - nose
+    let square = dx * dx + dz * dz
+    if square >= 1.12 * 1.12 { return }
+    let span = square.sqrt()
+    let nx = if span < 0.0001 { 1.0f64 } else { dx / span }
+    let nz = if span < 0.0001 { 0.0f64 } else { dz / span }
+    let depth = 1.13 - span
+    // At a wall the inner bike takes the rest of the correction. Move only
+    // the trailing bike back so contact cannot award a finish or skip a pad.
+    let half = (across + nx * depth) * 0.5
+    let limit = rail() - half.abs()
+    let center = std.num.clamp((a.lane + b.lane) * 0.5, -limit, limit)
+    a.lane = center - half
+    b.lane = center + half
+    if nz > 0.0 { a.distance -= nz * depth }
+    else { b.distance += nz * depth }
+
+    let vx = a.lateral - b.lateral
+    let vz = a.speed - b.speed
+    let closing = vx * nx + vz * nz
+    if closing < 0.0 { return }
+    // Keep resting contacts stable. An impact with a third bike is still
+    // allowed immediately, even when this pair is on cooldown.
+    let fresh = clock >= a.next_hit[other]
+    let strength = std.num.min(1.0, closing / 18.0)
+    let bounce = if fresh { 0.28 + 0.22 * strength } else { 0.0 }
+    let kick = if fresh { 1.8 * nx.abs() } else { 0.0 }
+    let normal = 0.5 * (1.0 + bounce) * closing + kick
+    let tangent = std.num.clamp((vz * nx - vx * nz) * 0.08, -0.18 * normal, 0.18 * normal)
+    let side = nx * normal - nz * tangent
+    let push = nz * normal + nx * tangent
+    a.lateral = std.num.clamp(a.lateral - side, -29.0, 29.0)
+    b.lateral = std.num.clamp(b.lateral + side, -29.0, 29.0)
+    a.speed = std.num.clamp(a.speed - push, 0.0, boost_limit())
+    b.speed = std.num.clamp(b.speed + push, 0.0, boost_limit())
+    if !fresh { return }
+    a.next_hit[other] = clock + 0.4
+    let loss = 0.985 - 0.055 * strength
+    a.speed *= loss
+    b.speed *= loss
+    // An off-centre hit rotates the chassis, a square rear hit just shunts it.
+    let twist = std.num.clamp((across * push - along * side) * 0.15, -2.6, 2.6)
+    impact(mut a, strength, nx, twist)
+    impact(mut b, strength, -nx, twist)
+}
+
+priv fn impact(mut k: Bike, strength: f64, side: f64, twist: f64) {
+    k.yaw = std.num.clamp(k.yaw + twist, -3.4, 3.4)
+    k.impact = 0.38 + 0.62 * strength
+    k.impact_side = side
+    k.contact = 0.4
+    k.ram_wait = 3.5
+    hurt(mut k)
+}

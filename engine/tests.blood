@@ -1,0 +1,427 @@
+namespace tide
+
+test "grid is held during the countdown" {
+    let race = grid(1, 0)
+    input(mut race, 0, 1.0, 0.0, 0.0, 0.0)
+    for _ in 0..350u64 { assert step(mut race) == 0 }
+    assert race.clock < 0.0
+    assert race.bikes[0].distance == -32.0
+    assert race.bikes[1].speed == 0.0
+}
+
+test "all four inputs remain independent" {
+    let race = grid(4, 1)
+    race.clock = 0.0
+    // Steer apart so a collision cannot affect this throttle comparison.
+    input(mut race, 0, 1.0, 0.0, -1.0, 0.0)
+    input(mut race, 1, 0.7, 0.0, 1.0, 0.0)
+    input(mut race, 2, 0.5, 0.0, 0.0, 0.0)
+    input(mut race, 3, 0.0, 1.0, 0.0, 0.0)
+    for _ in 0..90u64 { assert step(mut race) == 0 }
+    assert race.bikes[0].speed > race.bikes[1].speed
+    assert race.bikes[1].speed > race.bikes[2].speed
+    assert race.bikes[2].speed > 0.0 && race.bikes[3].speed == 0.0
+    assert race.bikes[0].lane < -0.9 && race.bikes[1].lane > 0.9
+}
+
+test "pad triggers once per crossing and resets on the next lap" {
+    let k = Bike { distance: pad_distance(0), lane: pad(0, 0), speed: 20.0 }
+    drive(mut k, 0, 0.008)
+    assert k.boost > 1.0
+    let first = k.boost
+    drive(mut k, 0, 0.008)
+    assert k.boost < first
+    k.distance += length()
+    drive(mut k, 0, 0.008)
+    assert k.boost == first
+}
+
+test "drift charges into a bend and releases a turbo" {
+    let k = Bike { speed: 33.0, distance: 160.0, gas: 1.0, slide: 1.0, turn: 0.6 }
+    for _ in 0..90u64 { drive(mut k, 0, 1.0 / 120.0) }
+    assert k.charge > 0.45 && k.boost == 0.0
+    k.slide = 0.0
+    drive(mut k, 0, 1.0 / 120.0)
+    assert k.boost > 0.8 && k.charge == 0.0
+}
+
+test "square rear impact across the lap line transfers momentum without a sideways jump" {
+    let a = Bike { distance: length() - 1.1, speed: 50.0 }
+    let b = Bike { distance: 1.1, speed: 30.0 }
+    bump(mut a, mut b, 1, 10.0)
+    assert track_gap(a.distance, b.distance) >= 2.42
+    assert a.speed < 50.0 && b.speed > 30.0 && b.speed > a.speed
+    assert a.speed + b.speed < 80.0
+    assert a.lateral == 0.0 && b.lateral == 0.0
+    assert a.yaw == 0.0 && b.yaw == 0.0
+}
+
+test "side hits separate both bikes and repeated rubbing does not stack slowdown" {
+    let a = Bike { speed: 50.0, lateral: 10.0 }
+    let b = Bike { speed: 50.0, lane: 1.0, lateral: -4.0 }
+    bump(mut a, mut b, 1, 10.0)
+    assert b.lane - a.lane >= 1.12 && a.lateral < 0.0 && b.lateral > 0.0
+    assert a.speed < 50.0 && a.speed == b.speed
+    let speed = a.speed
+    b.lane = a.lane + 1.0
+    a.lateral = 3.0
+    b.lateral = 0.0
+    bump(mut a, mut b, 1, 10.1)
+    assert a.speed == speed && b.lane - a.lane >= 1.12
+    let third = Bike { lane: a.lane - 1.0, speed: speed, lateral: 7.0 }
+    bump(mut a, mut third, 2, 10.1)
+    assert a.speed < speed && third.contact > 0.0
+}
+
+test "equal speed contact near the rail and finished bikes" {
+    let a = Bike { speed: 35.0, lane: rail() }
+    let b = Bike { speed: 35.0, lane: rail() - 0.3, style: 2 }
+    bump(mut a, mut b, 1, 0.0)
+    assert a.lane <= rail() && a.lane - b.lane >= 1.12
+    assert a.speed < 35.0 && b.speed == a.speed && b.style == 4
+    let done = Bike { finish: 12.0, lane: a.lane }
+    bump(mut a, mut done, 2, 1.0)
+    assert a.lane == done.lane
+}
+
+test "the rail bounces a bike and cancels boost" {
+    let k = Bike { speed: 43.0, lateral: 10.0, lane: rail() + 0.03, boost: 1.0 }
+    drive(mut k, 0, 0.008)
+    assert k.speed < 35.0 && k.hit > 0.0
+    assert k.lateral < 0.0 && k.boost == 0.0
+}
+
+test "photo finish is ordered by crossing time and results wait for all humans" {
+    let race = grid(3, 0)
+    race.clock = 119.0
+    race.bikes[0].distance = length() * laps() - 0.2
+    race.bikes[1].distance = length() * laps() - 0.1
+    race.bikes[0].speed = 40.0
+    race.bikes[1].speed = 40.0
+    assert step(mut race) == 2
+    assert race.bikes[1].rank == 1.0
+    assert race.bikes[0].rank == 2.0
+    let first = race.bikes[1].finish
+    race.bikes[2].distance = length() * laps() - 0.1
+    race.bikes[2].speed = 35.0
+    assert step(mut race) == 3
+    assert race.bikes[1].finish == first
+    assert race.bikes[2].rank == 3.0
+}
+
+test "all circuits wrap and CPU drivers complete all laps" {
+    for track in 0..3i32 {
+        assert curve(track, -20.0) == curve(track, length() - 20.0)
+        let race = grid(1, track)
+        for _ in 0..26400u64 { assert step(mut race) == 0 }
+        for i in 1..grid_size() {
+            assert race.bikes[i].finish > 0.0
+            assert race.bikes[i].distance == laps() * length()
+        }
+        assert race.bikes[0].rank == grid_size().to_f64()
+    }
+}
+
+test "pavement extends past the old rails and the shoulder still slows a bike" {
+    let inner = Bike { lane: 9.0, gas: 1.0, speed: 32.0 }
+    let outer = Bike { lane: 10.5, gas: 1.0, speed: 32.0 }
+    drive(mut inner, 0, 0.008)
+    drive(mut outer, 0, 0.008)
+    assert inner.speed > 32.0 && outer.speed < 32.0
+    assert inner.hit == 0.0 && outer.hit == 0.0
+}
+
+test "obstacles leave a bypass and only hit once per bike per lap" {
+    for track in 0..3i32 {
+        for i in 0..obstacle_count() {
+            let at = obstacle_distance(i)
+            let center = obstacle_lane(track, i)
+            let kind = obstacle_kind(track, i)
+            let k = Bike { distance: at, speed: 40.0, lane: center, boost: 0.9 }
+            check_obstacles(mut k, track)
+            assert k.speed < 40.0 && k.hit > 0.0 && k.boost == 0.0
+            if kind == 2 { assert k.slip > 0.0 }
+            else { assert (k.lane - center).abs() > obstacle_radius(kind) }
+            let reduced = k.speed
+            k.lane = center
+            check_obstacles(mut k, track)
+            assert k.speed == reduced
+            k.distance += length()
+            check_obstacles(mut k, track)
+            assert k.speed < reduced
+            let safe = Bike { distance: at, speed: 40.0, lane: if center < 0.0 { 7.0 } else { -7.0 } }
+            check_obstacles(mut safe, track)
+            assert safe.speed == 40.0 && safe.hit == 0.0
+        }
+    }
+}
+
+test "oil wears off and CPU drivers steer around a barrier" {
+    let k = Bike { distance: obstacle_distance(2), speed: 34.0, lane: obstacle_lane(0, 2) }
+    check_obstacles(mut k, 0)
+    for _ in 0..120u64 { drive(mut k, 0, 1.0 / 120.0) }
+    assert k.slip == 0.0
+    let race = grid(1, 0)
+    race.clock = 10.0
+    race.bikes[3].distance = obstacle_distance(0) - 65.0
+    race.bikes[3].lane = 0.0
+    race.bikes[3].speed = 40.0
+    for _ in 0..240u64 { step(mut race) }
+    assert race.bikes[3].distance > obstacle_distance(0) + 3.0
+    assert race.bikes[3].last_obstacle == -1
+}
+
+test "only opponents trigger a bomb, even across the start line" {
+    let race = grid(4, 0)
+    race.clock = 1.0
+    race.bikes[0].distance = 2.0
+    gadgets(mut race, 0, false, true, true)
+    race.bikes[0].distance = -1.5
+    check_bombs(mut race)
+    assert race.bikes[0].bomb_life == 8.0
+    assert race.bikes[0].rear && !race.bikes[1].rear
+    race.bikes[2].distance = length() - 1.5
+    race.bikes[2].speed = 40.0
+    race.bikes[2].boost = 1.2
+    check_bombs(mut race)
+    assert race.bikes[2].speed < 14.0 && race.bikes[2].boost == 0.0
+    assert race.bikes[0].bomb_life == 0.0 && race.bikes[0].blast > 0.0
+}
+
+test "shield absorbs a bomb, expires and cannot be spammed" {
+    let race = grid(4, 0)
+    race.clock = 1.0
+    race.bikes[0].speed = 22.0
+    race.bikes[2].distance = race.bikes[0].distance + 3.5
+    gadgets(mut race, 2, false, true, false)
+    gadgets(mut race, 0, true, false, false)
+    check_bombs(mut race)
+    assert race.bikes[0].speed == 22.0 && race.bikes[2].bomb_life == 0.0
+    for _ in 0..365u64 { assert step(mut race) == 0 }
+    gadgets(mut race, 0, false, false, false)
+    gadgets(mut race, 0, true, false, false)
+    assert race.bikes[0].shield == 0.0
+    for _ in 0..840u64 { assert step(mut race) == 0 }
+    gadgets(mut race, 0, true, false, false)
+    assert race.bikes[0].shield == 0.0
+    gadgets(mut race, 0, false, false, false)
+    gadgets(mut race, 0, true, false, false)
+    assert race.bikes[0].shield == 3.0
+    assert race.bikes[2].bomb_wait == 0.0
+}
+
+test "CPU bombs give the trailing player room to react" {
+    let race = grid(1, 0)
+    race.clock = 13.0
+    // Isolate this pair from the other rows on the staggered grid.
+    for i in 2..grid_size() { race.bikes[i].distance = 400.0 }
+    race.bikes[1].lane = race.bikes[0].lane
+    race.bikes[1].distance = race.bikes[0].distance + 20.0
+    cpu(mut race, 1)
+    assert race.bikes[1].bomb_life == 0.0
+    race.bikes[1].distance += 40.0
+    cpu(mut race, 1)
+    assert race.bikes[1].bomb_life > 0.0
+}
+
+test "calm CPU shields against a rival then fights back only after damage" {
+    let race = grid(1, 0)
+    race.clock = 10.0
+    race.bikes[2].distance = 200.0
+    race.bikes[0].distance = 143.0
+    cpu(mut race, 2)
+    assert race.bikes[2].bomb_life == 0.0
+    race.bikes[7].distance = 218.5
+    race.bikes[7].lane = race.bikes[2].lane
+    gadgets(mut race, 7, false, true, false)
+    cpu(mut race, 2)
+    assert race.bikes[2].shield > 0.0 && race.bikes[2].bomb_life == 0.0
+    race.bikes[2].distance = 215.0
+    check_bombs(mut race)
+    assert race.bikes[2].style == 2 && race.bikes[7].bomb_life == 0.0
+    race.bikes[2].shield = 0.0
+    race.bikes[6].distance = 218.5
+    gadgets(mut race, 6, false, true, false)
+    check_bombs(mut race)
+    assert race.bikes[2].style == 4
+    cpu(mut race, 2)
+    assert race.bikes[2].bomb_life > 0.0
+    reset(mut race, 1, 0)
+    assert race.bikes[2].style == 2
+}
+
+test "aggressive racers aim for contact while calm drivers give way" {
+    let race = grid(1, 0)
+    race.clock = 10.0
+    race.bikes[0].distance = 63.0
+    race.bikes[0].lane = 4.0
+    race.bikes[1].distance = 60.0
+    race.bikes[1].lane = 1.0
+    cpu(mut race, 1)
+    assert race.bikes[1].turn > 0.0
+    race.bikes[1].style = 2
+    cpu(mut race, 1)
+    assert race.bikes[1].turn < 0.0
+}
+
+test "aces charge and release a drift boost" {
+    let race = grid(1, 0)
+    race.clock = 10.0
+    // Start beyond the 576 m pad so a boost can only come from drifting.
+    race.bikes[3].distance = 600.0
+    race.bikes[3].speed = 40.0
+    let charged = false
+    for _ in 0..140u64 {
+        step(mut race)
+        if race.bikes[3].charge >= 0.45 { charged = true }
+    }
+    assert charged && race.bikes[3].boost > 0.0
+}
+
+test "fast launch, limited steering lock and brakes overpower a turbo" {
+    let k = Bike { gas: 1.0, distance: -100.0 }
+    let dt = 1.0f64 / 120.0
+    for _ in 0..180u64 { drive(mut k, 0, dt) }
+    assert k.speed > 100.0 / 3.6
+    assert steering_lock(60.0, 0.0, 0.0) < steering_lock(30.0, 0.0, 0.0)
+    k.boost = 2.0
+    for _ in 0..180u64 { drive(mut k, 0, dt) }
+    assert k.speed == boost_limit()
+    k.brake = 1.0
+    for _ in 0..30u64 { drive(mut k, 0, dt) }
+    assert k.speed < 60.0 && k.load > 0.5
+}
+
+test "steering builds angular momentum and countersteer catches a slide" {
+    let dt = 1.0f64 / 120.0
+    let k = Bike { distance: -100.0, speed: 48.0, turn: 0.75, slide: 1.0 }
+    for _ in 0..32u64 { drive(mut k, 0, dt) }
+    assert k.angle > 0.15 && k.lateral > 4.0 && k.drift > 0.8
+    let coast = k.clone()
+    k.turn = -0.75
+    coast.turn = 0.0
+    drive(mut k, 0, dt)
+    assert k.lateral > 0.0
+    for _ in 0..25u64 { drive(mut k, 0, dt); drive(mut coast, 0, dt) }
+    assert k.angle < 0.0 && k.lateral < coast.lateral && k.lane < coast.lane
+    for _ in 0..120u64 { drive(mut coast, 0, dt) }
+    assert coast.angle.abs() < 0.01 && coast.lateral.abs() < 0.1
+}
+
+test "slipstream crosses the line and fades on pulling out to pass" {
+    let race = grid(2, 0)
+    race.bikes[0] = Bike { distance: length() - 6.0, speed: 50.0, gas: 1.0 }
+    race.bikes[1] = Bike { distance: 4.0, speed: 50.0, gas: 1.0 }
+    for _ in 0..120u64 { slipstreams(mut race, 1.0 / 120.0) }
+    let tow = race.bikes[0].draft
+    assert tow > 0.6 && race.bikes[1].draft == 0.0
+    let follower = race.bikes[0].clone()
+    let leader = race.bikes[1].clone()
+    drive(mut follower, 0, 1.0 / 120.0)
+    drive(mut leader, 0, 1.0 / 120.0)
+    assert follower.speed > leader.speed
+    race.bikes[0].lane = 4.0
+    slipstreams(mut race, 1.0 / 120.0)
+    assert race.bikes[0].draft < tow && race.bikes[0].draft > 0.5
+    for _ in 0..320u64 { slipstreams(mut race, 1.0 / 120.0) }
+    assert race.bikes[0].draft < 0.02
+}
+
+test "offset contact rotates and deflects while separating bikes lose no more speed" {
+    let a = Bike { speed: 52.0 }
+    let b = Bike { distance: 2.05, lane: 0.7, speed: 35.0 }
+    bump(mut a, mut b, 1, 0.0)
+    assert a.yaw < 0.0 && a.lateral < 0.0 && b.lateral > 0.0
+    assert a.speed < 52.0 && b.speed > 35.0
+    let c = Bike { speed: 48.0, lateral: -2.0 }
+    let d = Bike { speed: 48.0, lane: 1.1, lateral: 2.0 }
+    bump(mut c, mut d, 1, 0.0)
+    assert c.speed == 48.0 && d.speed == 48.0 && c.contact == 0.0
+}
+
+test "a light rail brush keeps the boost and costs less than a hard hit" {
+    let brush = Bike { speed: 50.0, lane: rail() + 0.049, lateral: 1.0, boost: 1.0 }
+    let crash = brush.clone()
+    crash.lateral = 15.0
+    drive(mut brush, 0, 1.0 / 120.0)
+    drive(mut crash, 0, 1.0 / 120.0)
+    assert brush.speed > crash.speed && brush.boost > 0.0 && crash.boost == 0.0
+    assert brush.lateral < 0.0 && crash.lateral < brush.lateral
+}
+
+test "kick selects the closest live rider across the line and respects recovery" {
+    let race = grid(4, 0)
+    race.bikes[0] = Bike { distance: 0.2, attacking: true }
+    race.bikes[1] = Bike { distance: length() - 0.1, lane: -1.6, speed: 40.0, style: 2, boost: 1.0 }
+    race.bikes[2] = Bike { distance: 0.3, lane: 0.7, finish: 12.0 }
+    race.bikes[3] = Bike { distance: 0.3, lane: 1.9, speed: 40.0 }
+    fight(mut race, 1.0 / 120.0)
+    assert race.bikes[0].swing_side == -1.0 && !race.bikes[0].armed_swing
+    assert race.bikes[1].speed < 40.0 && race.bikes[1].style == 4 && race.bikes[1].boost == 0.0
+    assert race.bikes[1].lateral < 0.0 && race.bikes[3].lateral == 0.0
+    let speed = race.bikes[1].speed
+    fight(mut race, 1.0 / 120.0)
+    assert race.bikes[1].speed == speed
+}
+
+test "batons extend reach for three strikes and shields block damage" {
+    let race = grid(2, 0)
+    race.bikes[0] = Bike { distance: 52.0, lane: -0.9, attacking: true }
+    race.bikes[1] = Bike { distance: 52.1, lane: 1.8, speed: 42.0, style: 2, shield: 2.0 }
+    fight(mut race, 1.0 / 120.0)
+    assert race.bikes[0].swing == 0.0
+    for i in 0..3i32 {
+        let k = race.bikes[0].clone()
+        road_events(mut k, 0, 0.0, 1.0)
+        race.bikes[0] = k.clone()
+        assert k.baton == 3 - i
+        fight(mut race, 1.0 / 120.0)
+        assert race.bikes[0].armed_swing && race.bikes[0].swing_side > 0.0
+        if i == 0 {
+            assert race.bikes[1].speed == 42.0 && race.bikes[1].style == 2
+            assert race.bikes[0].strike_result == 2
+            race.bikes[1].shield = 0.0
+        } else {
+            assert race.bikes[1].speed < 32.0 && race.bikes[1].style == 4
+        }
+    }
+    assert race.bikes[0].baton == 0
+    let k = race.bikes[0].clone()
+    k.distance += length()
+    road_events(mut k, 0, 0.0, 1.0)
+    assert k.baton == 3
+}
+
+test "traffic deflects a bike without repeated penalties and is never a combat target" {
+    let race = grid(1, 0)
+    let at = car_distance(0, 2.0)
+    let k = Bike { distance: at, speed: 44.0, lane: car_lane(0, 0, at), boost: 1.0, attacking: true }
+    road_events(mut k, 0, 2.0, 0.008)
+    assert k.speed < 35.0 && k.hit > 0.0 && k.boost == 0.0 && k.lateral > 0.0
+    let speed = k.speed
+    k.lane = car_lane(0, 0, at)
+    road_events(mut k, 0, 2.0, 0.008)
+    assert k.speed == speed
+    race.bikes[0] = k
+    fight(mut race, 1.0 / 120.0)
+    assert race.bikes[0].target_side == 0.0
+    assert grid_size() == 8 && traffic_count() == 4
+}
+
+test "a calm rider becomes a melee attacker only after provocation" {
+    let race = grid(1, 0)
+    race.clock = 5.0
+    race.bikes[2] = Bike { distance: 100.0, style: 2, speed: 48.0 }
+    race.bikes[0] = Bike { distance: 100.0, lane: 1.6, speed: 48.0 }
+    cpu(mut race, 2)
+    fight(mut race, 1.0 / 120.0)
+    assert race.bikes[0].hit == 0.0
+    race.bikes[0].attacking = true
+    fight(mut race, 1.0 / 120.0)
+    race.bikes[2].hit = 0.0
+    cpu(mut race, 2)
+    fight(mut race, 1.0 / 120.0)
+    assert race.bikes[2].style == 4 && race.bikes[0].hit == 0.0
+    for _ in 0..21u64 { fight(mut race, 1.0 / 120.0) }
+    assert race.bikes[0].hit > 0.0
+}

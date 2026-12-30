@@ -1,0 +1,67 @@
+namespace tide
+
+// WebAssembly boundary. The host owns one allocation for the race and
+// accesses fields through these functions, never through byte offsets.
+@export("tide_grid_size")
+pub fn field_size() -> i32 { grid_size().to_i32() }
+@export("tide_length")
+pub fn lap_length() -> f64 { length() }
+@export("tide_laps")
+pub fn lap_count() -> f64 { laps() }
+@export("tide_road_edge")
+pub fn pavement_edge() -> f64 { road_edge() }
+@export("tide_wall")
+pub fn wall_distance() -> f64 { rail() + 0.7 }
+@export("tide_curve")
+pub fn curvature(track: i32, distance: f64) -> f64 { curve(track, distance) }
+@export("tide_pad_count")
+pub fn boost_count() -> i32 { pad_count() }
+@export("tide_pad")
+pub fn pad_lane(track: i32, index: i32) -> f64 { pad(track, index) }
+@export("tide_pad_distance")
+pub fn pad_start(index: i32) -> f64 { pad_distance(index) }
+@export("tide_obstacle_count")
+pub fn hazard_count() -> i32 { obstacle_count() }
+@export("tide_obstacle")
+pub fn hazard(track: i32, index: i32, field: i32) -> f64 {
+    let kind = obstacle_kind(track, index)
+    match field {
+        0 => obstacle_distance(index),
+        1 => obstacle_lane(track, index),
+        2 => kind.to_f64(),
+        3 => obstacle_radius(kind),
+        _ => 0.0,
+    }
+}
+@export("tide_reset")
+pub fn start(mut race: Race, players: i32, track: i32) { reset(mut race, players, track) }
+@export("tide_input")
+pub fn controls(mut race: Race, player: i32, gas: f64, brake: f64, turn: f64, slide: f64) {
+    input(mut race, player, gas, brake, turn, slide)
+}
+@export("tide_time")
+pub fn timer(race: Race) -> f64 { time(race) }
+@export("tide_read")
+pub fn state(race: Race, id: i32, field: i32) -> f64 { read(race, id, field) }
+@export("tide_step")
+pub fn tick(mut race: Race) -> i32 { step(mut race) }
+@export("tide_gadgets")
+pub fn use_items(mut race: Race, id: i32, shield: i32, drop: i32, rear: i32) {
+    gadgets(mut race, id, shield != 0, drop != 0, rear != 0)
+}
+@export("tide_tutorial")
+pub fn training(mut race: Race) { tutorial(mut race) }
+@export("tide_lesson")
+pub fn lesson(race: Race) -> i32 { race.lesson }
+@export("tide_traffic_count")
+pub fn read_traffic_count() -> i32 { traffic_count() }
+@export("tide_car_distance")
+pub fn read_car_distance(id: i32, clock: f64) -> f64 { car_distance(id, clock) }
+@export("tide_car_lane")
+pub fn read_car_lane(id: i32, track: i32, at: f64) -> f64 { car_lane(id, track, at) }
+@export("tide_pickup_count")
+pub fn read_pickup_count() -> i32 { pickup_count() }
+@export("tide_pickup_at")
+pub fn read_pickup_at(id: i32) -> f64 { pickup_at(id) }
+@export("tide_pickup_lane")
+pub fn read_pickup_lane(track: i32, id: i32) -> f64 { pickup_lane(track, id) }

@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Compatibility for the LLD 9 shipped with this workspace's Android SDK.
+
+Only for the single-table, unthreaded Blood 0.0.26 dev build of Turbo Tide.
+Normal builds should use a current wasm-ld directly.
+"""
+from pathlib import Path
+import os
+import shlex
+import subprocess
+import sys
+import tempfile
+
+
+def unsigned(value):
+    if value < 128:
+        return bytes([value])
+    return bytes([128 | (value & 127)]) + unsigned(value >> 7)
+
+
+def adapt(data):
+    def read():
+        nonlocal pos
+        value = shift = 0
+        while True:
+            byte = data[pos]
+            pos += 1
+            value |= (byte & 127) << shift
+            if byte < 128:
+                return value
+            shift += 7
+
+    if data[:4] != b'\0asm':
+        raise ValueError('This fallback needs WebAssembly objects. Use --dev.')
+    result = bytearray(data[:8])
+    pos = 8
+    while pos < len(data):
+        kind = read()
+        size = read()
+        start = pos
+        end = start + size
+        payload = data[start:end]
+        if kind == 0:
+            length = read()
+            name = data[pos:pos + length]
+            pos += length
+            if name == b'linking':
+                # LLD 9 models table 0 implicitly. Preserve other symbol
+                # indices by replacing its import with an unused data import.
+                table = b'\x05\x90\x01\x00'
+                if payload.count(table) > 1:
+                    raise ValueError('Expected at most one implicit table')
+                payload = payload.replace(table, b'\x01\x10\x01x')
+            if name.startswith(b'reloc.'):
+                read()  # target section
+                payload = data[start:pos]
+                entries = []
+                for _ in range(read()):
+                    entry = pos
+                    op, offset, symbol = read(), read(), read()
+                    if op in (3, 4, 5, 8, 9, 23):
+                        read()  # addend
+                    # Table number is already zero. The only location-relative
+                    # pointer is runtime trap-site metadata, unused by the game.
+                    if op == 23 and name != b'reloc.DATA':
+                        raise ValueError('Unexpected location-relative relocation')
+                    if op not in (20, 23):
+                        entries.append(data[entry:pos])
+                if pos != end:
+                    raise ValueError('Unsupported object format')
+                payload += unsigned(len(entries)) + b''.join(entries)
+        result += unsigned(kind) + unsigned(len(payload)) + payload
+        pos = end
+    return result
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    response = Path(next(arg[1:] for arg in sys.argv if arg.startswith('@')))
+    output = sys.argv[sys.argv.index('-o') + 1]
+    command = [os.environ['TIDE_LLD9'], '-flavor', 'wasm', '--no-entry',
+               '--export=__heap_base', '--stack-first', '-z', 'stack-size=1048576',
+               '--strip-all', '-o', output]
+    for index, obj in enumerate(shlex.split(response.read_text())):
+        dest = Path(tmp) / f'{index}.o'
+        dest.write_bytes(adapt(Path(obj).read_bytes()))
+        command.append(dest)
+    sys.exit(subprocess.run(command).returncode)

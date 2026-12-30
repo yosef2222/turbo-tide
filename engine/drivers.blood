@@ -1,0 +1,132 @@
+namespace tide
+
+// Styles exposed to the HUD: 0 human, 1 aggressive, 2 calm, 3 ace,
+// 4 provoked. A calm driver stays aggressive after taking a hit.
+priv fn passing_lane(lane: f64, obstacle: f64) -> f64 {
+    let limit = road_edge() - 4.0
+    if obstacle > limit || (obstacle >= -limit && lane < obstacle) {
+        obstacle - 3.1
+    } else {
+        obstacle + 3.1
+    }
+}
+
+priv fn cpu(mut race: Race, index: u64) {
+    let k = race.bikes[index].clone()
+    if k.finish > 0.0 { return }
+    let ace = k.style == 3
+    let aggressive = k.style == 1 || k.style == 4
+    let ahead = curve(race.track, k.distance + k.speed * 0.18)
+    let bend = curve(race.track, k.distance)
+    let line = if index % 2 == 0 { -1.0f64 } else { 1.0 }
+    let lane = line * 2.6 + ahead * 1.55
+    let d = k.distance % length()
+    for i in 0..pad_count() {
+        let gap = pad_distance(i) - d
+        if gap > -5.0 && gap < 66.0 && (ace || (index.to_i32() + i) % 3 != 0) {
+            lane = pad(race.track, i) + line * 0.55
+        }
+    }
+
+    // Seek a baton when the line to it is open. Leave the start to the
+    // player so the first pickup is easy to practice.
+    if d > 200.0 && k.baton == 0 && k.style != 2 {
+        let id = (d / 240.0).to_i32()
+        let gap = pickup_at(id) - d
+        if gap > 0.0 && gap < 50.0 { lane = pickup_lane(race.track, id) }
+    }
+    k.attacking = race.clock > 1.35 && k.style != 2 && (aggressive || k.baton > 0 || k.boost <= 0.0)
+
+    // Choose a nearby opponent to pass or challenge. Account for traffic
+    // behind, too, so no CPU drops a bomb directly onto a following bike.
+    let closest = 10.0f64
+    let rival_lane = 0.0f64
+    let in_pack = false
+    let target = false
+    let clear = true
+    let hazard = 32.0f64
+    let bomb_lane = 0.0f64
+    for j in 0..grid_size() {
+        if j == index { continue }
+        let other = race.bikes[j]
+        if other.bomb_life > 0.0 {
+            let gap = track_gap(k.distance, other.bomb_at)
+            let predicted = k.lane + k.lateral * 0.15
+            if gap > 0.0 && gap < hazard && (other.bomb_lane - predicted).abs() < 2.3 {
+                hazard = gap
+                bomb_lane = other.bomb_lane
+            }
+            if gap.abs() < 30.0 { clear = false }
+        }
+        if other.finish > 0.0 { continue }
+        let gap = track_gap(k.distance, other.distance)
+        let side = (other.lane - k.lane).abs()
+        if gap.abs() < 12.0 { in_pack = true }
+        if gap > -3.0 && gap.abs() < closest && side < 4.8 {
+            closest = gap.abs()
+            rival_lane = other.lane
+        }
+        if gap < 0.0 && side < 2.7 {
+            if gap > -std.num.max(36.0, other.speed * 0.8) { clear = false }
+            else if gap > -96.0 && other.shield <= 0.0 { target = true }
+        }
+    }
+    // Calm racers leave the crowded inside line and give up contested pads.
+    if k.style == 2 && in_pack { lane = line * 6.5 }
+    if aggressive && closest < 5.0 && k.ram_wait <= 0.0 && race.clock > 3.0 {
+        lane = rival_lane
+    } else if closest < 10.0 && (rival_lane - k.lane).abs() < 3.6 &&
+              ((lane - rival_lane).abs() < 2.5 || (lane - rival_lane) * (k.lane - rival_lane) < 0.0) {
+        lane = passing_lane(k.lane, rival_lane)
+    }
+    // Very close drops can beat the driver's reaction time. Aggressive
+    // racers defend later than aces when their shields are recharging.
+    let shield = hazard < 23.0 && hazard > std.num.max(3.0, k.speed * 0.22) && k.shield_wait <= 0.0
+    let dodge = if ace { 32.0f64 } else if aggressive { 17.0 } else { 27.0 }
+    if hazard < dodge && k.shield <= 0.0 && k.shield_wait > 0.0 {
+        lane = passing_lane(k.lane, bomb_lane)
+    }
+    let drop = race.clock > 6.0 && k.bomb_wait <= 0.0 && k.style != 2 && target && clear
+
+    // Choose a clear side early and hold it until the back wheels are past.
+    // Leave enough space for the chassis even when aiming for a boost pad.
+    let limit = road_edge() - 0.8
+    for i in 0..obstacle_count() {
+        let gap = obstacle_distance(i) - d
+        if gap > 80.0 { break }
+        if gap < -5.0 { continue }
+        let center = obstacle_lane(race.track, i)
+        let clearance = obstacle_radius(obstacle_kind(race.track, i)) + 2.0
+        if center + clearance > limit || (center - clearance >= -limit && k.lane < center) {
+            lane = std.num.min(lane, center - clearance)
+        } else {
+            lane = std.num.max(lane, center + clearance)
+        }
+        break
+    }
+
+    // Pass civilian vehicles on the inside, never challenge them.
+    for i in 0..traffic_count() {
+        let at = car_distance(i, race.clock)
+        let gap = track_gap(k.distance, at)
+        if gap < -5.0 || gap > 46.0 { continue }
+        let center = car_lane(i, race.track, at)
+        if center < 0.0 { lane = std.num.max(lane, center + 2.7) }
+        else { lane = std.num.min(lane, center - 2.7) }
+    }
+
+    // Use the same throttle, steering, drift charge and item cooldowns as
+    // human drivers. Aces take the fastest line and link boosts on long turns.
+    let pace = if ace { 53.8f64 } else if aggressive { 47.5 } else { 49.5 }
+    let speed = pace - ahead.abs() * 2.8 + (index % 3).to_f64() * 0.6 + k.draft * 5.0
+    k.gas = if k.speed < speed { 1.0 } else { 0.0 }
+    let threshold = if ace { 0.48f64 } else { 0.66 }
+    let drift = k.speed > 24.0 && bend.abs() > threshold && k.boost < 0.2 && k.charge < 0.78
+    k.slide = if drift { 1.0 } else { 0.0 }
+    let reach = steering_lock(k.speed, k.drift, k.load) * std.num.max(15.0, k.speed)
+    let counter = ahead * corner_pull(k.speed) / (reach * (1.0 - 0.19 * k.drift))
+    let error = std.num.clamp(lane, -limit, limit) - k.lane - k.lateral * 0.21
+    k.turn = std.num.clamp(error * 0.24 + counter - k.yaw * 0.05, -1.0, 1.0)
+    race.bikes[index] = k
+    gadgets(mut race, index.to_i32(), shield, drop, false)
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "tide"
+    version: "1.0.0"
+    ffi: Ffi { symbols: ["tide_*"] }
+}

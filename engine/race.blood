@@ -1,0 +1,304 @@
+namespace tide
+
+@repr(C)
+pub struct Bike {
+    distance: f64 = 0.0
+    lane: f64 = 0.0
+    speed: f64 = 0.0
+    lateral: f64 = 0.0
+    steer: f64 = 0.0
+    angle: f64 = 0.0
+    yaw: f64 = 0.0
+    load: f64 = 0.0
+    drift: f64 = 0.0
+    draft: f64 = 0.0
+    impact: f64 = 0.0
+    impact_side: f64 = 0.0
+    // The lower-numbered bike stores the next allowed hit for each pair.
+    next_hit: [f64; 8] = [0.0f64, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    boost: f64 = 0.0
+    charge: f64 = 0.0
+    hit: f64 = 0.0
+    finish: f64 = 0.0
+    rank: f64 = 0.0
+    gas: f64 = 0.0
+    brake: f64 = 0.0
+    turn: f64 = 0.0
+    slide: f64 = 0.0
+    shield: f64 = 0.0
+    shield_wait: f64 = 0.0
+    bomb_wait: f64 = 0.0
+    bomb_life: f64 = 0.0
+    bomb_at: f64 = 0.0
+    bomb_lane: f64 = 0.0
+    blast: f64 = 0.0
+    contact: f64 = 0.0
+    ram_wait: f64 = 0.0
+    slip: f64 = 0.0
+    lean: f64 = 0.0
+    swing: f64 = 0.0
+    attack_wait: f64 = 0.0
+    swing_side: f64 = 0.0
+    target_side: f64 = 0.0
+    traffic_wait: f64 = 0.0
+    reaction: f64 = 0.0
+    opponent: i32 = -1
+    baton: i32 = 0
+    last_pickup: i32 = -1
+    strike_result: i32 = 0
+    armed_swing: bool = false
+    attacking: bool = false
+    queued: bool = false
+    style: i32 = 0
+    rear: bool = false
+    shielding: bool = false
+    dropping: bool = false
+    last_pad: i32 = -1
+    last_obstacle: i32 = -1
+}
+
+@repr(C)
+pub struct Race {
+    bikes: [Bike; 8]
+    clock: f64
+    players: i32
+    track: i32
+    lesson: i32 = -1
+    held: f64 = 0.0
+}
+
+pub fn grid_size() -> u64 { 8u64 }
+
+priv fn grid(players: i32, track: i32) -> Race {
+    let bikes = [Bike {}, Bike {}, Bike {}, Bike {}, Bike {}, Bike {}, Bike {}, Bike {}]
+    for i in 0..grid_size() {
+        bikes[i].lane = if i % 2 == 0 { -0.9 } else { 0.9 }
+        bikes[i].rank = (grid_size() - i).to_f64()
+        bikes[i].distance = -32.0 + (i / 2).to_f64() * 8.0 + (i % 2).to_f64() * 0.65
+        if i.to_i32() >= players { bikes[i].style = 1 + (i.to_i32() - 1) % 3 }
+    }
+    Race { bikes, clock: -3.0, players, track }
+}
+
+pub fn reset(mut race: Race, players: i32, track: i32) {
+    race = grid(players, track)
+}
+
+pub fn input(mut race: Race, player: i32, gas: f64, brake: f64, turn: f64, slide: f64) {
+    let i = player.to_u64()
+    race.bikes[i].gas = gas
+    race.bikes[i].brake = brake
+    race.bikes[i].turn = turn
+    race.bikes[i].slide = slide
+}
+
+pub fn time(race: Race) -> f64 { race.clock }
+
+pub fn read(race: Race, id: i32, field: i32) -> f64 {
+    let k = race.bikes[id.to_u64()]
+    match field {
+        0 => k.distance,
+        1 => k.lane,
+        2 => k.speed,
+        3 => k.lateral,
+        4 => k.steer,
+        5 => k.boost,
+        6 => k.charge,
+        7 => k.hit,
+        8 => k.finish,
+        9 => k.rank,
+        10 => k.shield,
+        11 => k.shield_wait,
+        12 => k.bomb_wait,
+        13 => k.bomb_life,
+        14 => k.bomb_at,
+        15 => k.bomb_lane,
+        16 => k.blast,
+        17 => if k.rear { 1.0 } else { 0.0 },
+        18 => k.style.to_f64(),
+        19 => k.contact,
+        20 => k.slip,
+        21 => k.angle,
+        22 => k.yaw,
+        23 => k.drift,
+        24 => k.draft,
+        25 => k.impact,
+        26 => k.impact_side,
+        27 => k.load,
+        28 => k.lean,
+        29 => k.baton.to_f64(),
+        30 => k.last_pickup.to_f64(),
+        31 => k.swing,
+        32 => k.swing_side,
+        33 => if k.armed_swing { 1.0 } else { 0.0 },
+        34 => k.strike_result.to_f64(),
+        35 => k.target_side,
+        36 => k.attack_wait,
+        _ => 0.0,
+    }
+}
+
+// Shortest signed distance, including between bikes on different laps.
+priv fn track_gap(origin: f64, other: f64) -> f64 {
+    let gap = (other - origin) % length()
+    if gap > length() * 0.5 { gap - length() }
+    else if gap < -length() * 0.5 { gap + length() }
+    else { gap }
+}
+
+priv fn fade(value: f64, dt: f64) -> f64 { std.num.max(0.0, value - dt) }
+
+priv fn drive(mut k: Bike, track: i32, dt: f64) {
+    k.hit = fade(k.hit, dt)
+    k.contact = fade(k.contact, dt)
+    k.impact = fade(k.impact, dt * 2.8)
+    k.ram_wait = fade(k.ram_wait, dt)
+    k.slip = fade(k.slip, dt)
+    k.boost = fade(k.boost, dt)
+    let bend = curve(track, k.distance)
+    let response = if k.turn * k.steer <= 0.0 { 26.0f64 } else { 21.0 - k.speed * 0.09 }
+    k.steer += (k.turn - k.steer) * response * dt
+    let drifting = k.slide > 0.5 && k.speed > 15.0 && k.slip <= 0.0
+    let drift_target = if drifting { 1.0f64 } else { 0.0 }
+    k.drift += (drift_target - k.drift) * dt * 9.0
+    if drifting {
+        if k.steer.abs() > 0.32 && k.steer * bend > 0.08 && k.lane.abs() <= road_edge() {
+            k.charge = std.num.min(1.0, k.charge + dt * 1.32)
+        }
+    } else {
+        if k.charge >= 0.45 && k.slide < 0.5 {
+            k.boost = std.num.max(k.boost, 0.52 + k.charge)
+        }
+        k.charge = 0.0
+    }
+
+    handling(mut k, bend, dt)
+    if k.distance >= 0.0 {
+        let d = k.distance % length()
+        let lap = (k.distance / length()).to_i32()
+        for i in 0..pad_count() {
+            let at = d - pad_distance(i)
+            let id = lap * pad_count() + i
+            if at >= 0.0 && at < 7.0 && k.last_pad != id && (k.lane - pad(track, i)).abs() < 1.7 {
+                k.last_pad = id
+                k.boost = 1.35
+            }
+        }
+    }
+}
+
+// Each bike can hit a given obstacle once per lap. It stays in place for
+// the rest of the field. Shields protect against rival attacks.
+priv fn check_obstacles(mut k: Bike, track: i32) {
+    if k.distance < 0.0 { return }
+    let d = k.distance % length()
+    let lap = (k.distance / length()).to_i32()
+    for i in 0..obstacle_count() {
+        let gap = obstacle_distance(i) - d
+        if gap > 2.5 { break }
+        let id = lap * obstacle_count() + i
+        if gap < -2.5 || id == k.last_obstacle { continue }
+        let kind = obstacle_kind(track, i)
+        let center = obstacle_lane(track, i)
+        let side = k.lane - center
+        let reach = obstacle_radius(kind) + 0.56
+        if side.abs() >= reach { continue }
+        let sign = if side < 0.0 { -1.0f64 } else { 1.0 }
+        let overlap = 1.0 - side.abs() / reach
+        k.last_obstacle = id
+        k.boost = 0.0
+        k.charge = 0.0
+        k.hit = 0.36
+        if kind == 2 {
+            k.speed *= 0.94 - 0.08 * overlap
+            k.lateral += sign * 5.0
+            k.yaw += sign * 1.8
+            k.slip = 0.85
+        } else {
+            // Clipping an end spins the bike. A square hit costs more speed.
+            let loss = if kind == 0 { 0.32f64 } else { 0.17 }
+            k.speed *= 0.93 - loss * overlap
+            k.lane = center + sign * reach
+            k.lateral = sign * (4.0 + 5.0 * overlap)
+            k.yaw = sign * (2.7 - 1.8 * overlap)
+        }
+        break
+    }
+}
+
+priv fn hurt(mut k: Bike) {
+    if k.style == 2 { k.style = 4 }
+}
+
+
+priv fn leads(a: Bike, b: Bike, tie: bool) -> bool {
+    if a.finish > 0.0 && b.finish > 0.0 {
+        return a.finish < b.finish || (a.finish == b.finish && tie)
+    }
+    a.distance > b.distance || (a.distance == b.distance && tie)
+}
+
+// A fixed 120 Hz tick keeps controller response and contacts independent
+// of the renderer's refresh rate. Finished bikes are removed from play.
+pub fn step(mut race: Race) -> i32 {
+    let dt = 1.0f64 / 120.0
+    race.clock += dt
+    if race.clock < 0.0 { return 0 }
+    if race.lesson >= 0 { return practice(mut race, dt) }
+    slipstreams(mut race, dt)
+    for i in race.players.to_u64()..grid_size() { cpu(mut race, i) }
+    let done = 0i32
+    for i in 0..grid_size() {
+        let k = race.bikes[i].clone()
+        equipment(mut k, dt)
+        if k.finish == 0.0 {
+            let start = k.distance
+            drive(mut k, race.track, dt)
+            check_obstacles(mut k, race.track)
+            road_events(mut k, race.track, race.clock, dt)
+            if k.distance >= laps() * length() {
+                // Interpolate using actual forward travel, including side slip.
+                let past = (k.distance - laps() * length()) / std.num.max(0.00001, k.distance - start)
+                k.finish = race.clock - past * dt
+                k.distance = laps() * length()
+                k.speed = 0.0
+                k.lateral = 0.0
+                k.angle = 0.0
+                k.yaw = 0.0
+                k.drift = 0.0
+                k.draft = 0.0
+                k.impact = 0.0
+                k.contact = 0.0
+                k.load = 0.0
+                k.lean = 0.0
+                k.swing = 0.0
+                k.target_side = 0.0
+                k.hit = 0.0
+                k.slip = 0.0
+                k.boost = 0.0
+                k.charge = 0.0
+            }
+        }
+        race.bikes[i] = k
+        if race.bikes[i].finish > 0.0 && i.to_i32() < race.players { done += 1 }
+    }
+    check_bombs(mut race)
+    fight(mut race, dt)
+    for i in 0..grid_size() {
+        for j in (i + 1)..grid_size() {
+            let a = race.bikes[i].clone()
+            let b = race.bikes[j].clone()
+            bump(mut a, mut b, j, race.clock)
+            race.bikes[i] = a
+            race.bikes[j] = b
+        }
+    }
+    for i in 0..grid_size() {
+        let rank = 1.0f64
+        for j in 0..grid_size() {
+            if leads(race.bikes[j], race.bikes[i], j < i) { rank += 1.0 }
+        }
+        race.bikes[i].rank = rank
+    }
+    done
+}

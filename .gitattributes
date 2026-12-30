@@ -1,0 +1,13 @@
+* text=auto
+*.blood text eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.html text eol=lf
+*.png binary
+*.jpg binary
+tools/wasm-ld9 text eol=lf
+game.wasm binary linguist-generated=true
+TurboTide.html linguist-generated=true

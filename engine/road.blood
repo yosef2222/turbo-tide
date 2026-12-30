@@ -1,0 +1,140 @@
+namespace tide
+
+// Traffic shares the road only. Position comes from the race clock so
+// pausing, split-screen cameras and AI all see the same four vehicles.
+pub fn traffic_count() -> i32 { 4 }
+
+pub fn car_distance(id: i32, clock: f64) -> f64 {
+    let offsets = [112.0f64, 734.0, 1395.0, 1900.0]
+    let speed = if id % 2 == 0 { 23.0f64 } else { 21.0 }
+    (offsets[id.to_u64()] + std.num.max(0.0, clock) * speed) % length()
+}
+
+pub fn car_lane(id: i32, track: i32, at: f64) -> f64 {
+    let side = if id % 2 == 0 { -1.0f64 } else { 1.0 }
+    let lane = 6.7f64
+    for i in 0..obstacle_count() {
+        let gap = obstacle_distance(i) - at
+        if gap > 48.0 { break }
+        if gap < -48.0 { continue }
+        let edge = side * obstacle_lane(track, i) + obstacle_radius(obstacle_kind(track, i)) + 1.3
+        if edge > lane {
+            let t = std.num.clamp((48.0 - gap.abs()) / 39.0, 0.0, 1.0)
+            lane += (edge - lane) * t * t * (3.0 - 2.0 * t)
+        }
+    }
+    lane * side
+}
+
+pub fn pickup_count() -> i32 { 10 }
+
+pub fn pickup_at(id: i32) -> f64 { 52.0 + 240.0 * id.to_f64() }
+
+pub fn pickup_lane(track: i32, id: i32) -> f64 {
+    if id == 0 { return -0.9 }
+    let lanes = [-4.0f64, 3.0, -2.0, 4.5, 0.5]
+    lanes[((id + track) % 5).to_u64()]
+}
+
+priv fn road_events(mut k: Bike, track: i32, clock: f64, dt: f64) {
+    k.swing = fade(k.swing, dt)
+    k.attack_wait = fade(k.attack_wait, dt)
+    k.traffic_wait = fade(k.traffic_wait, dt)
+    if k.distance >= 0.0 {
+        let d = k.distance % length()
+        let id = (d / 240.0).to_i32()
+        let key = (k.distance / length()).to_i32() * pickup_count() + id
+        if key != k.last_pickup && (d - pickup_at(id)).abs() < 1.6 &&
+           (k.lane - pickup_lane(track, id)).abs() < 1.55 {
+            k.baton = 3
+            k.last_pickup = key
+        }
+    }
+    for i in 0..traffic_count() {
+        let at = car_distance(i, clock)
+        if track_gap(k.distance, at).abs() >= 3.25 { continue }
+        let lane = car_lane(i, track, at)
+        let side = k.lane - lane
+        if side.abs() >= 1.62 { continue }
+        // Resolve penetration even while repeat impact damage is on cooldown.
+        let sign = if side < 0.0 { -1.0f64 } else { 1.0 }
+        k.lane = lane + sign * 1.63
+        if k.traffic_wait > 0.0 { continue }
+        k.traffic_wait = 0.55
+        k.speed *= 0.68
+        k.lateral = sign * 7.5
+        k.yaw = sign * 1.6
+        k.boost = 0.0
+        k.charge = 0.0
+        k.hit = 0.4
+    }
+}
+
+@export("tide_attack")
+pub fn attack(mut race: Race, player: i32, down: i32) {
+    let i = player.to_u64()
+    if race.clock >= 0.0 && down != 0 && !race.bikes[i].attacking { race.bikes[i].queued = true }
+    race.bikes[i].attacking = down != 0
+}
+
+// Select a rider alongside, preferring the closest in both dimensions.
+// Work in road coordinates even when viewing the race in the rear camera.
+priv fn fight(mut race: Race, dt: f64) {
+    for i in 0..grid_size() {
+        let a = race.bikes[i].clone()
+        if a.finish > 0.0 { continue }
+        let armed = a.baton > 0
+        let reach = if armed { 2.95f64 } else { 2.05 }
+        let limit = if armed { 2.6f64 } else { 1.8 }
+        let victim = grid_size()
+        let best = 30.0f64
+        a.target_side = 0.0
+        for j in 0..grid_size() {
+            if i == j || race.bikes[j].finish > 0.0 { continue }
+            let dz = track_gap(a.distance, race.bikes[j].distance)
+            let dx = race.bikes[j].lane - a.lane
+            let score = dz * dz + dx * dx
+            if dx.abs() < 0.42 || dx.abs() > reach || dz.abs() > limit || score >= best { continue }
+            victim = j
+            best = score
+            a.target_side = if dx < 0.0 { -1.0 } else { 1.0 }
+        }
+        // A CPU needs time to recognise a particular rider and react.
+        // Switching targets or leaving reach cancels that preparation.
+        if a.opponent != victim.to_i32() || a.hit > 0.0 { a.reaction = 0.0 }
+        a.opponent = victim.to_i32()
+        if victim < grid_size() { a.reaction += dt }
+        let delay = if a.style == 0 { 0.0f64 } else if a.style == 3 { 0.24 } else { 0.16 }
+        let requested = a.queued || (a.attacking && victim < grid_size() && a.reaction >= delay)
+        a.queued = false
+        if requested && a.attack_wait <= 0.0 && a.hit <= 0.0 {
+            a.reaction = 0.0
+            a.attack_wait = if armed { 0.8 } else { 0.66 }
+            a.swing = 0.34
+            a.swing_side = if victim < grid_size() { a.target_side } else if a.turn < 0.0 { -1.0 } else { 1.0 }
+            a.armed_swing = armed
+            a.strike_result = 0
+            if victim < grid_size() {
+                let b = race.bikes[victim].clone()
+                if armed { a.baton -= 1 }
+                if b.shield > 0.0 {
+                    a.strike_result = 2
+                } else {
+                    a.strike_result = 1
+                    let force = if armed { 13.5f64 } else { 9.0 }
+                    b.lateral = std.num.clamp(b.lateral * 0.45 + force * a.swing_side, -25.0, 25.0)
+                    b.yaw = a.swing_side * force * 0.17
+                    b.speed *= if armed { 0.69 } else { 0.84 }
+                    b.hit = 0.36
+                    b.boost = 0.0
+                    b.charge = 0.0
+                    b.impact = 0.85
+                    b.impact_side = -a.swing_side
+                    hurt(mut b)
+                    race.bikes[victim] = b
+                }
+            }
+        }
+        race.bikes[i] = a
+    }
+}

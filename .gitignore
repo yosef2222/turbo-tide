@@ -1,0 +1,18 @@
+# Local captures, build caches and editor files
+.preview/
+.awesome-blood/
+node_modules/
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.env
+.env.*
+engine/.blood/
+engine/target/
+
+# Earlier prototype kept locally
+/TurboTide-Karts.html
+/web/kart.svg

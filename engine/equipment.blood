@@ -1,0 +1,57 @@
+namespace tide
+
+// Presses are consumed on their rising edge, including when a frame
+// advances more than one physics tick. Rear view is a held action.
+priv fn gadgets(mut race: Race, id: i32, shield: bool, drop: bool, rear: bool) {
+    let i = id.to_u64()
+    let k = race.bikes[i].clone()
+    if race.clock >= 0.0 && k.finish == 0.0 {
+        if shield && !k.shielding && k.shield_wait <= 0.0 {
+            k.shield = 3.0
+            k.shield_wait = 10.0
+        }
+        if drop && !k.dropping && k.bomb_wait <= 0.0 {
+            k.bomb_at = k.distance - 3.5
+            k.bomb_lane = k.lane
+            k.bomb_life = 8.0
+            k.bomb_wait = 10.0
+        }
+    }
+    k.shielding = shield
+    k.dropping = drop
+    k.rear = rear
+    race.bikes[i] = k
+}
+
+priv fn equipment(mut k: Bike, dt: f64) {
+    k.shield = fade(k.shield, dt)
+    k.shield_wait = fade(k.shield_wait, dt)
+    k.bomb_wait = fade(k.bomb_wait, dt)
+    k.bomb_life = fade(k.bomb_life, dt)
+    k.blast = fade(k.blast, dt)
+}
+
+priv fn check_bombs(mut race: Race) {
+    for owner in 0..grid_size() {
+        if race.bikes[owner].bomb_life <= 0.0 { continue }
+        let at = race.bikes[owner].bomb_at
+        let lane = race.bikes[owner].bomb_lane
+        for i in 0..grid_size() {
+            if owner == i { continue }
+            let k = race.bikes[i].clone()
+            if k.finish > 0.0 || (lane - k.lane).abs() > 1.65 { continue }
+            if track_gap(k.distance, at).abs() > 1.9 { continue }
+            race.bikes[owner].bomb_life = 0.0
+            race.bikes[owner].blast = 0.42
+            if k.shield <= 0.0 {
+                k.speed *= 0.32
+                k.boost = 0.0
+                k.charge = 0.0
+                k.hit = 0.42
+                hurt(mut k)
+                race.bikes[i] = k
+            }
+            break
+        }
+    }
+}

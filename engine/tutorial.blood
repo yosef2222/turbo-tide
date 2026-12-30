@@ -1,0 +1,75 @@
+namespace tide
+
+pub fn tutorial(mut race: Race) {
+    race = grid(1, 0)
+    race.clock = 0.0
+    race.lesson = 0
+    race.bikes[0] = Bike {}
+}
+
+// Give every attempt the same entry speed and approach to a right bend.
+priv fn approach(mut k: Bike) {
+    k.distance = 140.0
+    k.speed = 32.0
+    k.lane = -3.5
+    k.lateral = 0.0
+    k.steer = 0.0
+    k.angle = 0.0
+    k.yaw = 0.0
+    k.load = 0.0
+    k.drift = 0.0
+    k.hit = 0.0
+    k.charge = 0.0
+    k.boost = 0.0
+}
+
+priv fn practice(mut race: Race, dt: f64) -> i32 {
+    let k = race.bikes[0].clone()
+    equipment(mut k, dt)
+    if race.lesson == 9 {
+        // Hold the practice partner alongside to teach timing at low speed.
+        k.rear = false
+        k.attack_wait = fade(k.attack_wait, dt)
+        race.bikes[0] = k.clone()
+        race.bikes[1] = Bike { distance: k.distance + 0.2, lane: k.lane + 1.65, style: 2 }
+        fight(mut race, dt)
+        if race.bikes[0].strike_result == 1 { race.lesson = 10; return 1 }
+        return 0
+    }
+    let charged = k.charge >= 0.45
+    // Hold the charged turn while the player reads the release prompt.
+    if race.lesson == 5 && k.slide >= 0.5 { return 0 }
+    drive(mut k, 0, dt)
+    let n = race.lesson
+    let pass = match n {
+        0 => k.gas > 0.2 && k.speed >= 17.0,
+        1 => k.turn < -0.3 && k.speed > 2.0,
+        2 => k.turn > 0.3 && k.speed > 2.0,
+        3 => k.brake > 0.3 && k.speed < 8.0,
+        4 => k.charge >= 0.45,
+        5 => charged && k.slide < 0.5 && k.boost > 0.0,
+        6 => k.rear,
+        7 => k.bomb_life > 0.0 && k.dropping,
+        8 => k.shield > 0.0 && k.shielding,
+        _ => false,
+    }
+    race.held = if pass { race.held + dt } else { 0.0 }
+    let duration = if n == 1 || n == 2 { 0.26 } else if n == 6 { 0.65 } else { 0.0 }
+    if pass && race.held >= duration {
+        race.lesson += 1
+        race.held = 0.0
+        if n == 3 { approach(mut k) }
+        if n == 6 { k.bomb_wait = 0.0; k.bomb_life = 0.0 }
+        if n == 8 {
+            k = Bike { distance: 60.0, lane: -0.8 }
+            for i in 2..grid_size() { race.bikes[i].finish = 1.0 }
+            race.bikes[1] = Bike { distance: 60.2, lane: 0.85, style: 2 }
+        }
+        if n == 7 { k.shield_wait = 0.0; k.shield = 0.0 }
+    } else if (n == 4 || n == 5) && (k.distance > 214.0 || k.speed < 15.1 || k.hit > 0.0 || (n == 5 && !charged)) {
+        approach(mut k)
+        race.lesson = 4
+    }
+    race.bikes[0] = k
+    0
+}

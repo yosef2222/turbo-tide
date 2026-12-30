@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Turbo Tide • Motorcycle Road Combat</title>
+<style>
+*{box-sizing:border-box} body{margin:0;height:100dvh;background:#080b0f;display:grid;place-items:center;overflow:hidden}
+canvas{display:block;width:min(100vw,177.77778dvh);height:auto;touch-action:none}
+</style>
+<canvas width="1600" height="900" aria-label="Turbo Tide motorcycle racing. Use arrows to navigate and Enter to select, or connect a controller and press Cross."></canvas>
+<script>
+'use strict'
+const canvas=document.querySelector('canvas')
+let c=canvas.getContext('2d',{alpha:false})
+function texture(png){
+  const image=new Image()
+  image.src='data:image/png;base64,'+png
+  return image
+}
+const cover=texture('@HERO@'), landscape=texture('@LANDSCAPE@')
+const riderSheet=texture('@RIDERS@'), roadSheet=texture('@TRAFFIC@')
+const engine=new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(atob('@ENGINE@'),ch=>ch.charCodeAt(0)))).exports
+engine.__wasm_call_ctors?.()
+const gridSize=engine.tide_grid_size()
+const ptr=engine.blood_alloc(512*gridSize+64,16)
+const lapLength=engine.tide_length(), laps=engine.tide_laps()
+const roadEdge=engine.tide_road_edge(), wall=engine.tide_wall()
+const tracks=['SUNSET BAY','CORAL COAST','NEON NIGHTS']
+const places=['1ST','2ND','3RD','4TH','5TH','6TH','7TH','8TH']
+// Trim colour and suit hue shift, shared across every viewpoint.
+const paints=[
+  ['#ff4a38',0],['#64d6ff',196],['#ffd45b',48],['#93e48b',107],
+  ['#fc89b0',326],['#ba99ff',265],['#ffa048',26],['#55d7c6',164]
+]
+let targets=[],mode='title',focus=0,drivers=[],multi=false,muted=false,gamepads=[],isPad=false,track=0
+@SOURCE@
+</script>
+</html>
